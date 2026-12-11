@@ -125,6 +125,12 @@ const FILLER_PHRASES: &[&str] = &[
     "make sense",
 ];
 
+const TONE_FILLER_PHRASES: &[&str] = &["mm hmm", "uh huh"];
+
+const TONE_FILLER_WORDS: &[&str] = &[
+    "yeah", "yep", "yup", "hm", "hmm", "mhm", "mmhmm", "uhhuh",
+];
+
 const FILLER_WORDS: &[&str] = &[
     "um",
     "umm",
@@ -936,7 +942,7 @@ fn matches_observation(rule: &ObservationRule, cleaned: &str, words: &[&str]) ->
     false
 }
 
-fn extract_fillers(cleaned: &str) -> Vec<String> {
+fn extract_fillers(cleaned: &str, suppress_tone_fillers: bool) -> Vec<String> {
     let mut found = Vec::new();
     let mut masked = format!(" {cleaned} ");
 
@@ -957,8 +963,23 @@ fn extract_fillers(cleaned: &str) -> Vec<String> {
         }
     }
 
+    for &phrase in TONE_FILLER_PHRASES {
+        let needle = format!(" {phrase} ");
+        while let Some(pos) = masked.find(&needle) {
+            if !suppress_tone_fillers {
+                found.push(phrase.replace(' ', "-"));
+            }
+            let replacement = " ".repeat(needle.len());
+            masked.replace_range(pos..pos + needle.len(), &replacement);
+        }
+    }
+
     for word in masked.split_whitespace() {
-        if FILLER_WORDS.contains(&word) {
+        let is_tone = TONE_FILLER_WORDS.contains(&word);
+        if is_tone && suppress_tone_fillers {
+            continue;
+        }
+        if is_tone || FILLER_WORDS.contains(&word) {
             let canonical = match word {
                 "umm" => "um",
                 "uhh" => "uh",
@@ -968,6 +989,8 @@ fn extract_fillers(cleaned: &str) -> Vec<String> {
                 "kinda" => "kind of",
                 "sorta" => "sort of",
                 "yep" | "yup" => "yeah",
+                "mhm" | "mmhmm" => "mm-hmm",
+                "uhhuh" => "uh-huh",
                 other => other,
             };
             found.push(canonical.to_string());
@@ -979,6 +1002,10 @@ fn extract_fillers(cleaned: &str) -> Vec<String> {
 }
 
 pub fn extract_all(raw_utterance: &mut String) -> ExtractionBatch {
+    extract_all_with_volume(raw_utterance, false)
+}
+
+pub fn extract_all_with_volume(raw_utterance: &mut String, suppress_tone_fillers: bool) -> ExtractionBatch {
     let mut cleaned = clean_whisper_text(raw_utterance);
     raw_utterance.zeroize();
 
@@ -994,7 +1021,7 @@ pub fn extract_all(raw_utterance: &mut String) -> ExtractionBatch {
         };
     }
 
-    let fillers = extract_fillers(&cleaned);
+    let fillers = extract_fillers(&cleaned, suppress_tone_fillers);
     let words: Vec<&str> = cleaned.split_whitespace().collect();
     let mut results: Vec<ExtractedCandidate> = Vec::new();
     let mut seen_phrases: Vec<String> = Vec::new();
@@ -1261,11 +1288,14 @@ pub fn merge_batch(state: &mut VolatileSessionBuffer, mut batch: ExtractionBatch
             .then_with(|| b.last_seen_seq.cmp(&a.last_seen_seq))
     });
 
-    while state.tokens.len() > MAX_CLOUD_TOKENS {
-        if let Some(mut dropped) = state.tokens.pop() {
+    while state.tokens.iter().filter(|t| !t.pinned).count() > MAX_CLOUD_TOKENS {
+        if let Some(pos) = state.tokens.iter().rposition(|t| !t.pinned) {
+            let mut dropped = state.tokens.remove(pos);
             dropped.phrase.zeroize();
             dropped.category.zeroize();
             dropped.count.zeroize();
+        } else {
+            break;
         }
     }
 }
@@ -1401,6 +1431,20 @@ mod tests {
             assert!(!buf.tokens.iter().any(|t| t.phrase == word), "leaked: {word}");
         }
         assert!(buf.tokens.iter().any(|t| t.phrase == "lump in my throat"));
+    }
+
+    #[test]
+    fn suppresses_soft_tracking_tones_but_keeps_loud_fillers() {
+        let mut soft = String::from("Yeah, hmm, mm hmm, um.");
+        let soft_batch = extract_all_with_volume(&mut soft, true);
+        assert!(soft_batch.fillers.iter().any(|f| f == "um"));
+        assert!(!soft_batch.fillers.iter().any(|f| f == "yeah" || f == "hm" || f == "mm-hmm"));
+
+        let mut loud = String::from("Yeah, hmm, mm hmm.");
+        let loud_batch = extract_all_with_volume(&mut loud, false);
+        assert!(loud_batch.fillers.iter().any(|f| f == "yeah"));
+        assert!(loud_batch.fillers.iter().any(|f| f == "hm"));
+        assert!(loud_batch.fillers.iter().any(|f| f == "mm-hmm"));
     }
 
     #[test]

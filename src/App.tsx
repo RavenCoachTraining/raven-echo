@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState, type FormEvent, type MouseEvent } from "react";
+import { MirrorCloud } from "./components/MirrorCloud";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  Ban,
   Check,
   ChevronDown,
   Copy,
@@ -59,6 +59,7 @@ interface SessionSnapshot {
   ram_samples: number;
   ram_kb: number;
   tokens: EchoToken[];
+  hidden_tokens: EchoToken[];
   fillers: FillerToken[];
   total_fillers: number;
   session_blocked_count: number;
@@ -219,28 +220,8 @@ export default function App() {
     }
   }, [snapshot?.is_listening, selectedMic]);
 
-  const handleToggleTokenPin = async (phrase: string) => {
-    setHasCopiedCurrent(false);
-    await invoke("toggle_pin_token", { phrase }).catch(() => {});
-    const updated = await invoke<SessionSnapshot>("get_session_snapshot").catch(() => null);
-    if (updated) setSnapshot(updated);
-  };
 
-  const handleMuteForSession = async (e: MouseEvent, phrase: string) => {
-    e.stopPropagation();
-    await invoke("dismiss_token", { phrase }).catch(() => {});
-    const updated = await invoke<SessionSnapshot>("get_session_snapshot").catch(() => null);
-    if (updated) setSnapshot(updated);
-    showToast(`Muted "${phrase}" for this session`);
-  };
 
-  const handleBlockAlways = async (e: MouseEvent, phrase: string) => {
-    e.stopPropagation();
-    await invoke("block_word_permanently", { phrase }).catch(() => {});
-    const updated = await invoke<SessionSnapshot>("get_session_snapshot").catch(() => null);
-    if (updated) setSnapshot(updated);
-    showToast(`Added "${phrase}" to Always-Ignore list`);
-  };
 
   const handleAddBlockInput = async (e: FormEvent) => {
     e.preventDefault();
@@ -593,7 +574,7 @@ export default function App() {
       <section className={`cloud-stage ${calmMode ? "calm" : ""}`}>
         {viewMode === "mirror" ? (
           <div className="cloud-canvas">
-            {tokens.length === 0 ? (
+            {tokens.length === 0 && (snapshot?.hidden_tokens?.length ?? 0) === 0 ? (
               <div className="empty-state">
                 <div className="stage-heading">
                   {isListening
@@ -606,53 +587,36 @@ export default function App() {
                 </div>
                 <p className="stage-sub">
                   {isListening
-                    ? "Speak naturally — metaphors, observations, and reflections will drift here. Hover any word to mute for this session or always ignore."
+                    ? "Speak naturally — metaphors, observations, and reflections will drift here. Hold right on a word to pin as Core, or hold left to hide."
                     : "Listens only to your microphone — nothing is recorded or saved. Fillers are counted quietly in the background until you switch tabs."}
                 </p>
               </div>
             ) : (
-              tokens.map((tok, idx) => {
-                const fontSize = Math.min(
-                  25,
-                  Math.round(13 + tok.warmth * 7 + Math.min(tok.count - 1, 4) * 1.4)
-                );
-                const opacity = tok.pinned ? 1 : Math.max(0.55, tok.warmth);
-                const delay = `${(idx % 7) * -0.85}s`;
-                return (
-                  <span
-                    key={tok.phrase}
-                    className={`cloud-word ${tok.category} ${
-                      tok.pinned ? "pinned" : ""
-                    }`}
-                    style={{
-                      fontSize: `${fontSize}px`,
-                      opacity,
-                      animationDelay: `0s, ${delay}`,
-                    }}
-                    onClick={() => handleToggleTokenPin(tok.phrase)}
-                    title="Click to pin for post-session notes"
-                  >
-                    <span>{tok.phrase}</span>
-                    {tok.count > 1 && <span className="word-count">{tok.count}</span>}
-                    <span className="word-actions">
-                      <span
-                        className="word-action-icon"
-                        onClick={(e) => handleMuteForSession(e, tok.phrase)}
-                        title="Mute for this session"
-                      >
-                        <X size={11} />
-                      </span>
-                      <span
-                        className="word-action-icon"
-                        onClick={(e) => handleBlockAlways(e, tok.phrase)}
-                        title="Always ignore (save to Coach Blocklist)"
-                      >
-                        <Ban size={10} />
-                      </span>
-                    </span>
-                  </span>
-                );
-              })
+              <MirrorCloud
+              tokens={tokens}
+              hiddenTokens={snapshot?.hidden_tokens ?? []}
+              onPromoteCore={async (phrase) => {
+                const ok = await invoke<boolean>("promote_to_core", { phrase });
+                setSnapshot(await invoke<SessionSnapshot>("get_session_snapshot"));
+                return ok;
+              }}
+              onDemoteCore={async (phrase) => {
+                await invoke("demote_from_core", { phrase });
+                setSnapshot(await invoke<SessionSnapshot>("get_session_snapshot"));
+              }}
+              onHideToken={async (phrase) => {
+                await invoke("hide_token", { phrase });
+                setSnapshot(await invoke<SessionSnapshot>("get_session_snapshot"));
+              }}
+              onRestoreHidden={async (phrase) => {
+                await invoke("restore_hidden_token", { phrase });
+                setSnapshot(await invoke<SessionSnapshot>("get_session_snapshot"));
+              }}
+              onBlockForever={async (phrase) => {
+                await invoke("block_word_permanently", { phrase });
+                setSnapshot(await invoke<SessionSnapshot>("get_session_snapshot"));
+              }}
+            />
             )}
           </div>
         ) : (

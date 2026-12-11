@@ -1,3 +1,4 @@
+pub const MAX_CORE_TOKENS: usize = 8;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -53,6 +54,7 @@ pub struct SessionSnapshot {
     pub is_transcribing: bool,
     pub active_mic: Option<String>,
     pub vad_preset: String,
+    pub hidden_tokens: Vec<EchoToken>,
     pub broad_capture: bool,
     pub rms_level: f32,
     pub vad_open: bool,
@@ -77,6 +79,8 @@ pub struct VolatileSessionBuffer {
     pub rms_level: f32,
     pub vad_open: bool,
     pub vad_preset: String,
+    pub hidden_tokens: Vec<EchoToken>,
+    pub coach_baseline_rms: f32,
     pub broad_capture: bool,
     pub vad_threshold_bits: Arc<AtomicU32>,
     pub active_mic: Option<String>,
@@ -120,6 +124,8 @@ impl VolatileSessionBuffer {
             rms_level: 0.0,
             vad_open: false,
             vad_preset: preset.to_string(),
+            hidden_tokens: Vec::new(),
+            coach_baseline_rms: 0.0,
             broad_capture: true,
             vad_threshold_bits: Arc::new(AtomicU32::new(rms.to_bits())),
             active_mic: None,
@@ -157,6 +163,90 @@ impl VolatileSessionBuffer {
         lower
             .split_whitespace()
             .any(|w| self.session_blocked.contains(w) || self.global_blocked.contains(w))
+    }
+
+    pub fn update_coach_baseline(&mut self, chunk_rms: f32, word_count: usize) {
+        if word_count >= 3 && chunk_rms > 0.005 {
+            if self.coach_baseline_rms <= 0.0 {
+                self.coach_baseline_rms = chunk_rms;
+            } else {
+                self.coach_baseline_rms = self.coach_baseline_rms * 0.8 + chunk_rms * 0.2;
+            }
+        }
+    }
+
+    pub fn is_soft_tracking_volume(&self, chunk_rms: f32) -> bool {
+        self.coach_baseline_rms > 0.0 && chunk_rms < self.coach_baseline_rms * 0.72
+    }
+
+    pub fn promote_to_core(&mut self, phrase: &str) -> bool {
+        let core_count = self.tokens.iter().filter(|t| t.pinned).count();
+        if let Some(tok) = self
+            .tokens
+            .iter_mut()
+            .find(|t| t.phrase.eq_ignore_ascii_case(phrase))
+        {
+            if tok.pinned {
+                return true;
+            }
+            if core_count >= MAX_CORE_TOKENS {
+                return false;
+            }
+            tok.pinned = true;
+            tok.warmth = 1.0;
+            return true;
+        }
+        false
+    }
+
+    pub fn demote_from_core(&mut self, phrase: &str) {
+        if let Some(tok) = self
+            .tokens
+            .iter_mut()
+            .find(|t| t.phrase.eq_ignore_ascii_case(phrase))
+        {
+            tok.pinned = false;
+            tok.warmth = tok.warmth.min(0.75);
+        }
+    }
+
+    pub fn hide_token(&mut self, phrase: &str) {
+        if let Some(pos) = self
+            .tokens
+            .iter()
+            .position(|t| t.phrase.eq_ignore_ascii_case(phrase))
+        {
+            let mut tok = self.tokens.remove(pos);
+            tok.pinned = false;
+            if !self
+                .hidden_tokens
+                .iter()
+                .any(|h| h.phrase.eq_ignore_ascii_case(&tok.phrase))
+            {
+                self.hidden_tokens.push(tok);
+            }
+        }
+        self.dismiss_token(phrase);
+    }
+
+    pub fn restore_hidden_token(&mut self, phrase: &str) {
+        if let Some(pos) = self
+            .hidden_tokens
+            .iter()
+            .position(|t| t.phrase.eq_ignore_ascii_case(phrase))
+        {
+            let mut tok = self.hidden_tokens.remove(pos);
+            tok.pinned = false;
+            self.session_blocked
+                .retain(|b| !b.eq_ignore_ascii_case(phrase));
+            if !self
+                .tokens
+                .iter()
+                .any(|t| t.phrase.eq_ignore_ascii_case(&tok.phrase))
+            {
+                self.tokens.push(tok);
+            }
+        }
     }
 
     pub fn set_broad_capture(&mut self, enabled: bool) -> bool {
@@ -294,6 +384,7 @@ impl VolatileSessionBuffer {
             is_transcribing: self.is_transcribing,
             active_mic: self.active_mic.clone(),
             vad_preset: self.vad_preset.clone(),
+            hidden_tokens: self.hidden_tokens.clone(),
             broad_capture: self.broad_capture,
             rms_level: self.rms_level,
             vad_open: self.vad_open,

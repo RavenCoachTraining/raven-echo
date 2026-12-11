@@ -1,4 +1,4 @@
-use crate::echo_nlp::{extract_all, merge_batch};
+use crate::echo_nlp::{extract_all_with_volume, merge_batch};
 use crate::session_state::SharedSessionState;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -154,9 +154,25 @@ pub fn spawn_whisper_worker(
                 }
             }
 
+            let speech_slice = if audio_chunk.len() > LEAD_SILENCE_SAMPLES {
+                &audio_chunk[LEAD_SILENCE_SAMPLES..]
+            } else {
+                &audio_chunk[..]
+            };
+            let chunk_rms = (speech_slice.iter().map(|s| s * s).sum::<f32>()
+                / speech_slice.len().max(1) as f32)
+                .sqrt();
             audio_chunk.zeroize();
 
-            let mut batch = extract_all(&mut raw_text);
+            let word_count = raw_text.split_whitespace().count();
+            let suppress_tone = if let Ok(mut guard) = session.lock() {
+                guard.update_coach_baseline(chunk_rms, word_count);
+                guard.is_soft_tracking_volume(chunk_rms)
+            } else {
+                false
+            };
+
+            let mut batch = extract_all_with_volume(&mut raw_text, suppress_tone);
             raw_text.zeroize();
 
             if let Ok(mut guard) = session.lock() {

@@ -60,6 +60,45 @@ fn stop_listening(
 }
 
 #[tauri::command]
+fn promote_to_core(
+    phrase: String,
+    session: State<'_, SharedSessionState>,
+) -> Result<bool, String> {
+    let mut guard = session.lock().map_err(|_| "Session state lock poisoned")?;
+    Ok(guard.promote_to_core(&phrase))
+}
+
+#[tauri::command]
+fn demote_from_core(
+    phrase: String,
+    session: State<'_, SharedSessionState>,
+) -> Result<(), String> {
+    let mut guard = session.lock().map_err(|_| "Session state lock poisoned")?;
+    guard.demote_from_core(&phrase);
+    Ok(())
+}
+
+#[tauri::command]
+fn hide_token(
+    phrase: String,
+    session: State<'_, SharedSessionState>,
+) -> Result<(), String> {
+    let mut guard = session.lock().map_err(|_| "Session state lock poisoned")?;
+    guard.hide_token(&phrase);
+    Ok(())
+}
+
+#[tauri::command]
+fn restore_hidden_token(
+    phrase: String,
+    session: State<'_, SharedSessionState>,
+) -> Result<(), String> {
+    let mut guard = session.lock().map_err(|_| "Session state lock poisoned")?;
+    guard.restore_hidden_token(&phrase);
+    Ok(())
+}
+
+#[tauri::command]
 fn set_broad_capture(
     enabled: bool,
     session: State<'_, SharedSessionState>,
@@ -152,6 +191,10 @@ pub fn run() {
             stop_listening,
             set_vad_preset,
             set_broad_capture,
+            promote_to_core,
+            demote_from_core,
+            hide_token,
+            restore_hidden_token,
             get_session_snapshot,
             toggle_pin_token,
             dismiss_token,
